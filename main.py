@@ -1,92 +1,72 @@
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi import FastAPI
+from pathlib import Path
 import subprocess
-import json
 import time
 
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+
+# The hosted entry point has no scanner route.
 app = FastAPI()
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],  # Allows all origins
-    allow_credentials=True,
-    allow_methods=["*"],  # Allows all methods
-    allow_headers=["*"],  # Allows all headers
-)
-# --- Configuration for Safety Nets ---
-# 1. Blocklist of sensitive domains
-BLOCKLIST = {
-    "gov.in", "nic.in", "fbi.gov", "cia.gov", "gov.uk", "mil",
-    # Add other sensitive domains or top-level domains (TLDs)
-}
-
-# 2. Rate Limiting settings
-# Dictionary to track requests: { "ip_address": [timestamp1, timestamp2, ...], }
+PROJECT_ROOT = Path(__file__).resolve().parent
+BLOCKLIST = {"gov.in", "nic.in", "fbi.gov", "cia.gov", "gov.uk", "mil"}
+RATE_LIMIT_COUNT = 5
+RATE_LIMIT_WINDOW = 3600
 request_tracker = {}
-RATE_LIMIT_COUNT = 5      # Max 5 requests...
-RATE_LIMIT_WINDOW = 3600  # ...per hour (3600 seconds)
 
-# --- API Endpoint ---
-# This creates a URL at /scan/{some_target_url}
-@app.get("/scan/{target_url}")
+
 def scan_target(target_url: str, request: Request):
-    """
-    Runs an Nmap scan on the target URL, with safety checks, and returns a list of open ports.
-    """
+    if request.client is None or request.client.host != "127.0.0.1":
+        raise HTTPException(status_code=403, detail="Live scans are local only.")
+    if request.headers.get("sec-fetch-site") not in {None, "none", "same-origin"}:
+        raise HTTPException(status_code=403, detail="Use the local dashboard to start a scan.")
+    if target_url.startswith("-") or any(char.isspace() for char in target_url):
+        raise HTTPException(status_code=400, detail="Enter a hostname or IP address.")
+    if any(domain in target_url.lower() for domain in BLOCKLIST):
+        raise HTTPException(status_code=403, detail="Scanning this target is forbidden.")
+
     client_ip = request.client.host
-    current_time = time.time()
-
-    # --- Safety Net 1: Rate Limiting Logic ---
-    if client_ip not in request_tracker:
-        request_tracker[client_ip] = []
-
-    # Remove old timestamps that are outside our time window
-    request_tracker[client_ip] = [
-        ts for ts in request_tracker[client_ip] if current_time - ts < RATE_LIMIT_WINDOW
-    ]
-
-    # Check if the user has exceeded the limit
-    if len(request_tracker[client_ip]) >= RATE_LIMIT_COUNT:
+    now = time.monotonic()
+    recent = [ts for ts in request_tracker.get(client_ip, []) if now - ts < RATE_LIMIT_WINDOW]
+    if len(recent) >= RATE_LIMIT_COUNT:
         raise HTTPException(status_code=429, detail="Rate limit exceeded. Please try again later.")
+    request_tracker[client_ip] = [*recent, now]
 
-    # Record the new valid request
-    request_tracker[client_ip].append(current_time)
-
-    # --- Safety Net 2: Blocklist Logic ---
-    for blocked_domain in BLOCKLIST:
-        if blocked_domain in target_url:
-            raise HTTPException(status_code=403, detail="Scanning this target is forbidden.")
-
-    # --- Original Scanning Logic ---
-    print(f"--- ({client_ip}) Received scan request for {target_url} ---")
-    
     try:
         result = subprocess.run(
-            ["nmap", "-F", target_url], 
-            capture_output=True, 
-            text=True,
-            check=True  # This will raise an error if nmap fails
+            ["nmap", "-F", target_url], capture_output=True, text=True, check=True, timeout=60
         )
-        scan_output = result.stdout
-    except (subprocess.CalledProcessError, FileNotFoundError) as e:
-        # Handle cases where nmap fails or isn't found
-        raise HTTPException(status_code=500, detail=f"Nmap scan failed: {e}")
+    except subprocess.TimeoutExpired:
+        raise HTTPException(status_code=504, detail="The scan timed out.") from None
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        raise HTTPException(status_code=500, detail="Nmap failed. Check that it is installed.") from None
 
-    print(f"--- ({client_ip}) Scan complete, parsing results for {target_url} ---")
-    
     open_ports = []
-    for line in scan_output.splitlines():
-        if "open" in line and "/" in line:
-            parts = line.split()
-            port_info = {
-                "port": parts[0].strip(),
-                "state": parts[1].strip(),
-                "service": parts[2].strip()
-            }
-            open_ports.append(port_info)
-            
-    # The API endpoint returns the final list. FastAPI automatically converts it to JSON.
+    for line in result.stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and "/" in parts[0] and parts[1] == "open":
+            open_ports.append({"port": parts[0], "state": parts[1], "service": parts[2]})
     return open_ports
 
-#uvicorn main:app --reload
+
+def create_local_app():
+    local_app = FastAPI()
+    local_app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1"])
+    local_app.add_api_route("/scan/{target_url}", scan_target, methods=["GET"])
+
+    @local_app.get("/", include_in_schema=False)
+    def dashboard():
+        return FileResponse(PROJECT_ROOT / "index.html")
+
+    @local_app.get("/sample-results", include_in_schema=False)
+    def sample_results():
+        return FileResponse(PROJECT_ROOT / "scan_results_scanme_nmap_org.json", media_type="application/json")
+
+    return local_app
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(create_local_app(), host="127.0.0.1", port=8000, proxy_headers=False)
