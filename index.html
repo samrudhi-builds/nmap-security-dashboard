@@ -1,107 +1,96 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Automated Security Sentinel</title>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Nmap Security Dashboard</title>
     <style>
-        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background-color: #f0f2f5; color: #1c1e21; padding: 20px; }
-        .container { max-width: 800px; margin: auto; background-color: #fff; padding: 20px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
-        h1 { color: #1877f2; }
-        input[type="text"] { width: 70%; padding: 8px; border-radius: 6px; border: 1px solid #ddd; }
-        button { padding: 8px 15px; border-radius: 6px; border: none; background-color: #1877f2; color: white; font-weight: bold; cursor: pointer; }
-        button:hover { background-color: #166fe5; }
-        table { width: 100%; border-collapse: collapse; margin-top: 20px; }
-        th, td { text-align: left; padding: 12px; border-bottom: 1px solid #ddd; }
-        th { background-color: #f5f6f7; }
-        #results-tbody tr:hover { background-color: #f5f6f7; }
-        .loader { font-style: italic; color: #606770; }
+        :root { color-scheme: light dark; }
+        body { font: 1rem/1.55 system-ui, sans-serif; margin: 0; padding: 2rem 1rem; }
+        main { max-width: 44rem; margin: auto; }
+        h1 { line-height: 1.2; }
+        form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+        input, button { font: inherit; padding: .4rem .6rem; }
+        input { min-width: 12rem; flex: 1; }
+        table { border-collapse: collapse; width: 100%; }
+        th, td { border-bottom: 1px solid GrayText; padding: .5rem; text-align: left; }
     </style>
 </head>
 <body>
-
-    <div class="container">
-        <h1>Automated Security Sentinel</h1>
-        <p>Enter a target URL to scan for open ports.</p>
-        <div>
-            <input type="text" id="target-input" placeholder="e.g., scanme.nmap.org">
-            <button id="scan-button">Scan Target</button>
-        </div>
-
-        <p style="font-size: 12px; color: #606770; margin-top: 15px;">
-            <strong>Disclaimer:</strong> This tool is for educational purposes only. Only scan targets you have explicit permission to test. By using this tool, you agree to take full responsibility for your actions.
-        </p>
-
-        <table id="results-table">
-            <thead>
-                <tr>
-                    <th>Port / Protocol</th>
-                    <th>State</th>
-                    <th>Service</th>
-                </tr>
-            </thead>
-            <tbody id="results-tbody">
-                </tbody>
-        </table>
-    </div>
-
+    <main>
+        <h1>Nmap Security Dashboard</h1>
+        <section id="download-notice">
+            <p>Live scans run locally. Download the project to run it on your own computer.</p>
+            <p>Only scan systems you own or have explicit permission to test.</p>
+            <p><a href="https://github.com/samrudhi-builds/nmap-security-dashboard/archive/refs/heads/main.zip">Download the project</a> · <a href="https://github.com/samrudhi-builds/nmap-security-dashboard#run-locally">Setup instructions</a></p>
+        </section>
+        <template id="local-dashboard">
+            <p>Only scan systems you own or have explicit permission to test.</p>
+            <form id="scan-form">
+                <label for="target">Hostname or IP address</label>
+                <input id="target" type="text" required autocomplete="off" spellcheck="false">
+                <button type="submit">Scan target</button>
+                <button id="show-sample" type="button">Show saved results</button>
+            </form>
+            <p id="status" role="status"></p>
+            <table>
+                <thead><tr><th scope="col">Port / Protocol</th><th scope="col">State</th><th scope="col">Service</th></tr></thead>
+                <tbody id="results"></tbody>
+            </table>
+        </template>
+    </main>
     <script>
-        const scanButton = document.getElementById('scan-button');
-        const targetInput = document.getElementById('target-input');
-        const resultsTbody = document.getElementById('results-tbody');
+        (() => {
+            if (location.origin !== 'http://127.0.0.1:8000') return;
 
-        scanButton.addEventListener('click', () => {
-            const target = targetInput.value;
-            if (!target) {
-                alert('Please enter a target URL.');
-                return;
+            const template = document.getElementById('local-dashboard');
+            document.getElementById('download-notice').replaceWith(template.content.cloneNode(true));
+            const form = document.getElementById('scan-form');
+            const target = document.getElementById('target');
+            const sampleButton = document.getElementById('show-sample');
+            const buttons = form.querySelectorAll('button');
+            const status = document.getElementById('status');
+            const results = document.getElementById('results');
+
+            async function showResults(path, loadingMessage, resultsMessage) {
+                buttons.forEach(button => { button.disabled = true; });
+                results.replaceChildren();
+                status.textContent = loadingMessage;
+                try {
+                    const response = await fetch(path);
+                    const data = await response.json();
+                    if (!response.ok) throw new Error(data.detail || 'Request failed.');
+                    if (!Array.isArray(data)) throw new Error('Unexpected response from the local server.');
+                    for (const item of data) {
+                        const row = results.insertRow();
+                        for (const field of ['port', 'state', 'service']) {
+                            row.insertCell().textContent = item[field];
+                        }
+                    }
+                    status.textContent = data.length ? resultsMessage : 'No open ports found.';
+                } catch (error) {
+                    status.textContent = error.message;
+                } finally {
+                    buttons.forEach(button => { button.disabled = false; });
+                }
             }
 
-            // 1. Clear old results and show a loading message
-            resultsTbody.innerHTML = '<tr><td colspan="3" class="loader">Scanning... please wait. This can take a moment.</td></tr>';
+            function showSample() {
+                return showResults('/sample-results', 'Loading saved results…', 'Saved sample results.');
+            }
 
-            // 2. Construct the full API URL and call it
-             <!-- const apiUrl = `/scan/${target}`; -->
-            const apiUrl = `https://nmap-security-dashboard.onrender.com/scan/${target}`; 
-            fetch(apiUrl)
-                .then(response => response.json()) // Get the JSON from the response
-                .then(data => {
-                    // 3. Clear the "Loading..." message
-                    resultsTbody.innerHTML = ''; 
-
-                    if (data.error) {
-                         resultsTbody.innerHTML = `<tr><td colspan="3" style="color:red;">Error: ${data.error}</td></tr>`;
-                         return;
-                    }
-                    if (data.length === 0) {
-                        resultsTbody.innerHTML = `<tr><td colspan="3">No open ports found.</td></tr>`;
-                        return;
-                    }
-
-                    // 4. Loop through the data and build the table
-                    data.forEach(portInfo => {
-                        const row = document.createElement('tr');
-                        row.innerHTML = `
-                            <td>${portInfo.port}</td>
-                            <td>${portInfo.state}</td>
-                            <td>${portInfo.service}</td>
-                        `;
-                        resultsTbody.appendChild(row);
-                    });
-                })
-                .catch(error => {
-                    resultsTbody.innerHTML = '';
-                    console.error('Error:', error);
-                    resultsTbody.innerHTML = `
-                        <tr>
-                            <td colspan="3" class="loader" style="text-align: center;">
-                                Live server is offline. Please download the project from GitHub and run it locally to use the scanner.
-                            </td>
-                        </tr>
-                    `;
-                });
-        });
+            sampleButton.addEventListener('click', showSample);
+            form.addEventListener('submit', event => {
+                event.preventDefault();
+                const value = target.value.trim();
+                if (!value) {
+                    status.textContent = 'Enter a hostname or IP address.';
+                    return;
+                }
+                showResults('/scan/' + encodeURIComponent(value), 'Scanning…', 'Live scan results.');
+            });
+            showSample();
+        })();
     </script>
-
 </body>
 </html>
