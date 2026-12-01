@@ -5,69 +5,94 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Nmap Security Dashboard</title>
     <style>
-        :root { color-scheme: light dark; }
-        body { font: 1rem/1.55 system-ui, sans-serif; margin: 0; padding: 2rem 1rem; }
-        main { max-width: 44rem; margin: auto; }
-        h1 { line-height: 1.2; }
+        :root {
+            color-scheme: light dark;
+            --background: #f2f5f9;
+            --surface: #fff;
+            --text: #192331;
+            --line: #c8d2df;
+            --accent: #1858a5;
+        }
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --background: #171a1f;
+                --surface: #20252d;
+                --text: #e5ebf3;
+                --line: #515c6c;
+                --accent: #86bcff;
+            }
+        }
+        body { background: var(--background); color: var(--text); font: 1rem/1.55 system-ui, sans-serif; margin: 0; padding: 2rem 1rem; }
+        main { background: var(--surface); border: 1px solid var(--line); border-radius: .75rem; max-width: 46rem; margin: auto; padding: clamp(1rem, 4vw, 2rem); }
+        h1 { color: var(--accent); line-height: 1.2; margin-top: 0; }
+        a { color: var(--accent); }
         form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
-        input, button { font: inherit; padding: .4rem .6rem; }
-        input { min-width: 12rem; flex: 1; }
-        table { border-collapse: collapse; width: 100%; }
-        th, td { border-bottom: 1px solid GrayText; padding: .5rem; text-align: left; }
+        label { width: 100%; font-weight: 600; }
+        input, button { box-sizing: border-box; font: inherit; padding: .5rem .7rem; border: 1px solid var(--line); border-radius: .375rem; }
+        input { min-width: 0; flex: 1 1 12rem; }
+        button[type="submit"] { color: #fff; background: #215eac; border-color: #215eac; font-weight: 600; }
+        button { cursor: pointer; }
+        button:disabled { cursor: wait; }
+        #status:empty { margin: 0; }
+        #download-notice { margin-block: 1rem; padding: .25rem .85rem; border-inline-start: .25rem solid var(--accent); }
+        table { border-collapse: collapse; width: 100%; margin-top: 1.25rem; }
+        caption { text-align: left; font-weight: 600; margin-bottom: .35rem; }
+        th, td { border-bottom: 1px solid var(--line); padding: .5rem; text-align: left; }
     </style>
 </head>
 <body>
     <main>
         <h1>Nmap Security Dashboard</h1>
-        <section id="download-notice">
-            <p>Live scans run locally. Download the project to run it on your own computer.</p>
-            <p>Only scan systems you own or have explicit permission to test.</p>
+        <form id="scan-form">
+            <label for="target">Hostname or IP address</label>
+            <input id="target" type="text" placeholder="e.g. localhost" required autocomplete="off" spellcheck="false">
+            <button type="submit">Scan target</button>
+            <button id="show-sample" type="button" hidden>Show saved results</button>
+        </form>
+        <p>Only scan systems you own or have explicit permission to test.</p>
+        <p id="status" role="status"></p>
+        <section id="download-notice" hidden>
+            <p>Download the project and run it on your computer to scan.</p>
             <p><a href="https://github.com/samrudhi-builds/nmap-security-dashboard/archive/refs/heads/main.zip">Download the project</a> · <a href="https://github.com/samrudhi-builds/nmap-security-dashboard#run-locally">Setup instructions</a></p>
         </section>
-        <template id="local-dashboard">
-            <p>Only scan systems you own or have explicit permission to test.</p>
-            <form id="scan-form">
-                <label for="target">Hostname or IP address</label>
-                <input id="target" type="text" required autocomplete="off" spellcheck="false">
-                <button type="submit">Scan target</button>
-                <button id="show-sample" type="button">Show saved results</button>
-            </form>
-            <p id="status" role="status"></p>
-            <table>
-                <thead><tr><th scope="col">Port / Protocol</th><th scope="col">State</th><th scope="col">Service</th></tr></thead>
-                <tbody id="results"></tbody>
-            </table>
-        </template>
+        <table>
+            <caption id="results-caption">Saved demo results</caption>
+            <thead><tr><th scope="col">Port / Protocol</th><th scope="col">State</th><th scope="col">Service</th></tr></thead>
+            <tbody id="results"></tbody>
+        </table>
     </main>
     <script>
         (() => {
-            if (location.origin !== 'http://127.0.0.1:8000') return;
-
-            const template = document.getElementById('local-dashboard');
-            document.getElementById('download-notice').replaceWith(template.content.cloneNode(true));
+            const liveScansAvailable = location.origin === 'http://127.0.0.1:8000';
             const form = document.getElementById('scan-form');
             const target = document.getElementById('target');
             const sampleButton = document.getElementById('show-sample');
             const buttons = form.querySelectorAll('button');
             const status = document.getElementById('status');
+            const downloadNotice = document.getElementById('download-notice');
             const results = document.getElementById('results');
+            const caption = document.getElementById('results-caption');
 
-            async function showResults(path, loadingMessage, resultsMessage) {
+            form.noValidate = !liveScansAvailable;
+            sampleButton.hidden = !liveScansAvailable;
+
+            async function showResults(path, loadingMessage, resultsLabel) {
                 buttons.forEach(button => { button.disabled = true; });
                 results.replaceChildren();
+                caption.textContent = resultsLabel;
                 status.textContent = loadingMessage;
                 try {
                     const response = await fetch(path);
                     const data = await response.json();
                     if (!response.ok) throw new Error(data.detail || 'Request failed.');
-                    if (!Array.isArray(data)) throw new Error('Unexpected response from the local server.');
+                    if (!Array.isArray(data)) throw new Error('Unexpected results format.');
                     for (const item of data) {
                         const row = results.insertRow();
                         for (const field of ['port', 'state', 'service']) {
                             row.insertCell().textContent = item[field];
                         }
                     }
-                    status.textContent = data.length ? resultsMessage : 'No open ports found.';
+                    status.textContent = data.length ? '' : 'No open ports found.';
                 } catch (error) {
                     status.textContent = error.message;
                 } finally {
@@ -76,18 +101,24 @@
             }
 
             function showSample() {
-                return showResults('/sample-results', 'Loading saved results…', 'Saved sample results.');
+                const path = liveScansAvailable ? '/sample-results' : './scan_results_scanme_nmap_org.json';
+                return showResults(path, 'Loading saved results…', 'Saved demo results');
             }
 
             sampleButton.addEventListener('click', showSample);
             form.addEventListener('submit', event => {
                 event.preventDefault();
+                if (!liveScansAvailable) {
+                    status.textContent = 'Live scans are disabled on this site.';
+                    downloadNotice.hidden = false;
+                    return;
+                }
                 const value = target.value.trim();
                 if (!value) {
                     status.textContent = 'Enter a hostname or IP address.';
                     return;
                 }
-                showResults('/scan/' + encodeURIComponent(value), 'Scanning…', 'Live scan results.');
+                showResults('/scan/' + encodeURIComponent(value), 'Scanning…', 'Live scan results');
             });
             showSample();
         })();
