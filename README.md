@@ -1,6 +1,6 @@
 # Nmap Security Dashboard
 
-A small Python and FastAPI dashboard that displays Nmap results in a browser. Live scans run on your own computer. The public page provides a project download and setup instructions.
+A small Python and FastAPI dashboard that displays Nmap results in a browser. Live scans run on your own computer. The [public download page](https://nmap-security-dashboard-1.onrender.com/) links to the project ZIP and setup instructions.
 
 ## Saved demo
 
